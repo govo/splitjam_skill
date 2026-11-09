@@ -174,6 +174,14 @@ git status --short          # nothing under scripts/ or references/ may be untra
 `py_compile` only proves syntax; a chain whose files never left this machine fails at
 `No such file or directory`, which reads like a broken skill rather than a forgotten `git add`.
 
+One more release check — the frontmatter `description` is what clients index for triggering, and
+1000 characters is the size tools actually honour. Past that it gets truncated, and the words
+that disappear are the ones at the end (the score triggers):
+
+```bash
+python3 -c "import re,pathlib; d=re.search(r'^description: (.*)$', pathlib.Path('SKILL.md').read_text(), re.M).group(1); print(len(d), 'chars')"
+```
+
 ## Version
 
 `SKILL.md`'s `metadata.version` tracks the app's automation contract. Current: schema 3,
