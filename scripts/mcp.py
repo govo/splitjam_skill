@@ -16,6 +16,7 @@ cases where a client cannot be configured, or where something is wrong and
     ./mcp.py call track_gain '{"track":"stem:bass","value":0.8}'
     ./mcp.py call track_gain track=stem:bass value=0.8
     ./mcp.py call track_audio_slice '{"track":"stem:vocals","range":"0-60","mono":true}' --audio-dir /tmp/splitjam
+    ./mcp.py call gate_wait '{"id":"g-42","timeoutMs":60000}'   # waits ~75 s before giving up
     ./mcp.py snapshot [project] [--out DIR]
 
 `track_audio_slice` returns the WAV as a second MCP content block. A shell client
@@ -84,8 +85,13 @@ def find_token(explicit: str | None) -> str | None:
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def http(url: str, body: dict | None, token: str | None, session: str | None = None):
-    """One request. Returns (status, headers, raw body). Raises Failure when unreachable."""
+def http(url: str, body: dict | None, token: str | None, session: str | None = None,
+         timeout: float = 20.0):
+    """One request. Returns (status, headers, raw body). Raises Failure when unreachable.
+
+    `timeout` is generous on purpose for gated tools: the app may keep a request open while
+    it waits for the user to buy, so the socket has to outlive the tool's own long poll.
+    """
     data = None
     headers = {"Accept": "application/json, text/event-stream"}
     if body is not None:
@@ -99,7 +105,7 @@ def http(url: str, body: dict | None, token: str | None, session: str | None = N
     request = urllib.request.Request(url, data=data, headers=headers,
                                      method="POST" if body is not None else "GET")
     try:
-        with OPENER.open(request, timeout=20) as response:
+        with OPENER.open(request, timeout=timeout) as response:
             return response.status, dict(response.headers), response.read()
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers or {}), error.read()
@@ -113,7 +119,7 @@ def http(url: str, body: dict | None, token: str | None, session: str | None = N
         )
     except TimeoutError:
         raise Failure(
-            f"{url} accepted the connection but did not answer in 20 s.",
+            f"{url} accepted the connection but did not answer in {timeout:g} s.",
             3,
             "The app's main thread is busy (separation, export). Retry once it is idle.",
         )
@@ -139,6 +145,7 @@ class Client:
         self.url = url
         self.token = token
         self.session: str | None = None
+        self.timeout = 20.0
 
     def initialize(self) -> dict:
         status, headers, payload = http(self.url, {
@@ -180,7 +187,7 @@ class Client:
             "id": 1,
             "method": method,
             "params": params or {},
-        }, self.token, self.session)
+        }, self.token, self.session, self.timeout)
 
         if status == 400:
             message = parse_rpc(status, headers, payload)
@@ -283,9 +290,29 @@ def save_audio_parts(parts: list[dict], envelope: dict | None, tool: str, direct
         print(f"audio    {path} ({span}{len(raw) / 1_000_000:.2f} MB)")
 
 
+#: Tools that keep the HTTP request open while the app waits for the user (a paywall card).
+#: The socket has to outlive the tool's own poll, otherwise the client reports a timeout
+#: exactly when the user is still deciding.
+GATE_TOOLS = {"gate_wait"}
+GATE_MARGIN_SECONDS = 15.0
+
+
+def call_timeout(tool: str, arguments: dict, explicit: float | None) -> float:
+    if explicit:
+        return float(explicit)
+    if tool not in GATE_TOOLS:
+        return 20.0
+    requested = arguments.get("timeoutMs")
+    if not isinstance(requested, (int, float)):
+        requested = 30000
+    # The app caps a single wait at 60 s; anything larger is its business to reject.
+    return min(float(requested), 60000.0) / 1000.0 + GATE_MARGIN_SECONDS
+
+
 def cmd_call(args) -> int:
     arguments = parse_arguments(args.arguments)
     client = Client(args.url, find_token(args.token))
+    client.timeout = call_timeout(args.tool, arguments, args.timeout)
     result = client.call(args.tool, arguments)
     envelope, texts, others = tool_envelope(result)
 
@@ -455,17 +482,22 @@ def coerce(value: str):
 
 def render_tools_markdown(tools: list[dict]) -> str:
     order = ["project", "track", "audio", "mixer", "beat", "metronome", "section",
-             "chord", "lyrics", "entitlement", "diagnostic", "misc"]
+             "chord", "chordsheet", "score", "lyrics", "gate",
+             "entitlement", "diagnostic", "misc"]
     titles = {
         "project": "Projects", "track": "Tracks", "audio": "Audio",
         "mixer": "Mixer", "beat": "Beat grid", "metronome": "Metronome",
-        "section": "Sections", "chord": "Chords", "lyrics": "Lyrics",
+        "section": "Sections", "chord": "Chords", "chordsheet": "Chord sheets",
+        "score": "Scores", "lyrics": "Lyrics", "gate": "Gates",
         "entitlement": "Entitlement", "diagnostic": "Diagnostics", "misc": "Other",
     }
 
     grouped: dict[str, list[dict]] = {}
     for tool in tools:
-        category = (tool.get("title") or "").split(".")[0] or "misc"
+        title = tool.get("title") or ""
+        # `chord.sheet.get` would otherwise fold into the one-chord annotation group and the
+        # sheet tools — a different surface with its own gates — would disappear inside it.
+        category = "chordsheet" if title.startswith("chord.sheet") else (title.split(".")[0] or "misc")
         grouped.setdefault(category, []).append(tool)
 
     def sort_key(category: str) -> tuple[int, str]:
@@ -536,6 +568,9 @@ def main() -> int:
                                   "(default ~/.cache/splitjam/audio, or $SPLITJAM_AUDIO_DIR)")
     call_parser.add_argument("--no-audio", action="store_true",
                              help="discard audio content blocks instead of saving them")
+    call_parser.add_argument("--timeout", type=float, default=None,
+                             help="socket timeout in seconds (default 20; gate_wait is sized "
+                                  "from its own timeoutMs, plus 15 s)")
 
     sub.add_parser("doctor", help="presence, token, permission, tool count")
 

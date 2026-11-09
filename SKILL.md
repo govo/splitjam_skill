@@ -1,15 +1,15 @@
 ---
 name: splitjam
-description: Drive the running SplitJam / StemsPlayer app on macOS over its local MCP server (57 tools) — projects, track gain/pan/mute/solo/fold, beat grid, metronome, practice sections, chords, waveform peaks, WAV slices — plus a complete lyrics chain from one sentence. "find the lyrics", "identify this song's lyrics", "搜歌词 / 找歌词 / 识别歌词", "word-by-word", "逐词歌词 / 卡拉OK歌词 / 歌词打轴", "the lyrics are out of sync" all run search → pick the recording → (use the catalog text or transcribe the vocal stem yourself) → time the words → import → verify → offset, defaulting to word-level output. The app has no ASR by design — `track_audio_slice` hands out the isolated vocal, the agent writes the lyrics back. Also use for "set the BPM to 92", "mute the bass", "solo the drums", "pan the lead guitar left", "chorus from 1:12 to 1:36", "down two semitones", "show me the drums waveform", "export 12 to 24 seconds", "read the lyrics", "import these lyrics", "shift the lyrics 0.3s". Requires SplitJam running with Settings → MCP Server on; this skill connects through its own scripts/mcp.py using the token from Settings, so no client MCP config is needed. A prompt copied from the app's empty lyrics panel ("Use the `splitjam` skill") is this same lyrics job with the project already named. It never launches the app and never polls.
+description: Drive the running SplitJam / StemsPlayer app on macOS over its local MCP server (68 tools) — projects, track gain/pan/mute/solo/fold, beat grid, metronome, practice sections, chords, staff scores, chord charts, waveform peaks, WAV slices — plus a complete lyrics chain from one sentence, and a score chain that turns a stem into MusicXML. "find the lyrics", "identify this song's lyrics", "搜歌词 / 找歌词 / 识别歌词", "word-by-word", "逐词歌词 / 卡拉OK歌词 / 歌词打轴", "the lyrics are out of sync" all run search → pick the recording → (use the catalog text or transcribe the vocal stem yourself) → time the words → import → verify → offset, defaulting to word-level output. "give me the score for the lead guitar", "扒成谱 / 把主音吉他扒成谱 / 帮我把这段旋律记下来", "read the score", "export the score as MusicXML", "import this chord chart", "change bar 3 to Am" run score_list → score_get → (transcribe the stem locally when there is no score) → score_merge → score_set, or chord_sheet_get → chord_sheet_patch. The app has no ASR and no agent-triggered recogniser by design — `track_audio_slice` hands out the isolated stem, then `scripts/lyrics/` transcribes it locally (a running service first, weights already on disk next, one download only if neither exists) or the agent listens and writes the result back. Also use for "set the BPM to 92", "mute the bass", "solo the drums", "pan the lead guitar left", "chorus from 1:12 to 1:36", "down two semitones", "show me the drums waveform", "export 12 to 24 seconds", "read the lyrics", "import these lyrics", "shift the lyrics 0.3s". Requires SplitJam running with Settings → MCP Server on; this skill connects through its own scripts/mcp.py using the token from Settings, so no client MCP config is needed. A prompt copied from the app's empty lyrics panel ("Use the `splitjam` skill") is this same lyrics job with the project already named. It never launches the app and never polls.
 metadata:
-  version: "1.3.0"
-  requires: SplitJam with the MCP server (schema 3, 57 tools)
+  version: "1.4.0"
+  requires: SplitJam with the MCP server (schema 3, 68 tools)
 ---
 
 # SplitJam over MCP
 
 The app hosts a **Model Context Protocol server** on `127.0.0.1:48321/mcp` (Streamable
-HTTP, JSON-RPC 2.0) and exposes **57 tools**. There is no CLI to install and no
+HTTP, JSON-RPC 2.0) and exposes **68 tools**. There is no CLI to install and no
 intermediate binary: an agent that has this server in its config calls the tools directly.
 
 Everything else happens on this Mac. No upload, no daemon, no TCC permission — the server
@@ -47,6 +47,15 @@ not a flaky failure, it is a missing precondition.
 6. **On `E_PRO_REQUIRED`, stop.** The app has already shown its own upgrade prompt. Do not
    retry the same call, and never dodge the limit — no lower tier, no splitting one
    multi-stem export into ten single-stem ones.
+7. **Reading a score costs a credit — read once.** `score_get` spends the same view credit as
+   tapping that stem in the UI, so one task gets one read: pick `detail` up front, verify a
+   write from the write's own `noteCount` / `barCount` / `revision`, and never loop
+   `score_get` over stems. `score_list` is free — start there.
+8. **On `E_PRO_PENDING`, wait — do not retry.** A gate is open in the app and the user has to
+   decide. Call `gate_wait` and obey the final state: `purchased` → replay the same call
+   unchanged, `denied` → stop and say nothing changed, `expired` → stop and ask. There is no
+   "continue once" button, and re-issuing the blocked call with different parameters is the
+   same dodge as rule 6.
 
 ## 1. Installing the skill, then connecting
 
@@ -64,11 +73,32 @@ ln -sfn "$PWD/splitjam_skill" ~/.workbuddy/skills/splitjam   # symlink; edits la
 # or: cp -R "$PWD/splitjam_skill" ~/.workbuddy/skills/splitjam
 ```
 
-Use the client's own skills directory when it is not `~/.workbuddy/skills`. There is nothing
-else to install: no CLI, no package, no MCP server config — `scripts/mcp.py` is stdlib-only
+Use the client's own skills directory when it is not `~/.workbuddy/skills`. The tool layer
+needs nothing else: no CLI, no package, no MCP server config — `scripts/mcp.py` is stdlib-only
 and the app hosts the server itself. Once installed, **the lyrics chain is §4.1 below**
 (details in `references/lyrics.md`); the copied prompt is not a separate workflow, it only
-names the project. Token setup follows.
+names the project.
+
+The two local recognition chains are the one thing that may need installing, because they run
+a model on this machine. Ask `scripts/preflight.py` before assuming anything:
+
+```bash
+./scripts/preflight.py            # files, python, app+token, and both chains — reads only
+```
+
+| Line says | Meaning | Fix |
+| --- | --- | --- |
+| `score link  off  runtime no · weights none` | no torch | `pip install -r scripts/score/requirements.txt` in a Python 3.11 venv, then `ss2_models.py --accept-license` (~1.7 GB, CC-BY-NC-4.0) |
+| `score link  off  runtime no · weights on disk` | the 1.7 GB is already there | install the packages only — **never** re-download |
+| `lyrics link  ok` | whisper runtime + weights | nothing |
+| `lyrics link  off  … weights on disk` | weights only | `pip install faster-whisper` (or `openai-whisper`) — no download |
+| `lyrics link  off  … weights none` | nothing usable | `pip install faster-whisper`, the weights come on first transcription |
+
+If the user does not want to install anything, both chains still work through a local service
+or the agent's own ear — see §4.1 and §4.2. Do not treat an `off` chain as a broken skill: it is
+an uninstalled optional feature, and saying which one is off is the whole fix.
+
+Token setup follows.
 
 ### Connecting
 
@@ -174,6 +204,12 @@ server name (`mcp__splitjam__track_gain`). Arguments are shown as JSON.
 | "show me the drums waveform" | `track_audio_peaks {track:"stem:drums", buckets:800}` | |
 | "export 12 to 24 seconds" | `track_audio_slice {track:"stem:drums", range:"12-24"}` | the app renders the WAV and returns it **as an audio content block** in the same result (≤8 MB; below that, one result carries both the envelope and the bytes) |
 | "what are the chords" / "write Am on bar 2" | `chord_get` / `chord_note_set {bar:2, text:"Am"}` | the note is anchored to the **bar start in seconds**, not the bar number |
+| "what's the chord chart" | `chord_sheet_get` | key, meter, segments, sections, bar notes, display; a soft nudge, never a block |
+| "change bar 3 to A" / "delete that chord" / "move it one bar later" | `chord_sheet_patch { ops: [{ action:"rename"\|"move"\|"delete"\|"add", … }] }` | a rename costs one rename credit (5/day, 15/week); move/delete/add only count towards the edit nudge |
+| "import this chord chart" / "replace the chords with these" | `chord_sheet_set` | equals the UI's import → **Pro**; a free account gets `E_PRO_REQUIRED` before anything is read |
+| "give me the score for the lead guitar" / "扒成谱" | see §4.2 — never a bare `score_get` when the stem has no score | one sentence, whole stem, no interview |
+| "read the score" / "how many bars" | `score_get { detail:"measures" }` | costs **one view credit**; `detail:"outline"` costs the same, only less context |
+| "export the score" | `score_export { format:"musicxml"\|"pdf"\|"png" }` | MusicXML is Pro; PDF/PNG is the export quota |
 | "give me the lyrics" | `lyrics_get {format:"lrc"}` | read-only; `json` / `lrc` / `plain`. `lrc` returns the sheet **in its own format**, word tags included |
 | "find lyrics for this song" | see §4.1 — never a bare `lyrics_search` | the search is step 2 of 7, not the answer |
 | "import these lyrics" | `lyrics_import {project:"<id>", text:"<lrc>"}` | replaces existing lyrics; supports `dryRun` / `expectRevision` |
@@ -188,7 +224,7 @@ server name (`mcp__splitjam__track_gain`). Arguments are shown as JSON.
 Any of "find the lyrics", "identify this song's lyrics", "搜歌词 / 找歌词 / 识别歌词", "get me
 word-by-word", "逐词歌词 / 卡拉OK歌词 / 歌词打轴", or "the lyrics are out of sync" is **one job
 with one default chain**. Do not interview the user about the source, the result or the
-format — the choices are already made. Four routes, in order, stop at the first that lands
+format — the choices are already made. Five routes, in order, stop at the first that lands
 word-level.
 
 **The app has no ASR — transcribing is your job.** It gives you the isolated vocal stem and
@@ -199,7 +235,7 @@ takes back whatever lyrics text you write.
 | L0 | `lyrics_get` already has `wordCount > 0` | one call — report, do not replace |
 | L1 | `lyrics_search` returns `wordEnhanced` / `wordStandard` | two calls |
 | L2 | catalog has the words at line level → **keep its text, time it yourself** from the stem | a few audio calls |
-| L3 | nothing usable online → transcribe the vocal stem yourself | one 60 s slice per minute |
+| L3 | nothing usable online → transcribe the vocal stem (local recogniser first, own ear as fallback) | one 60 s slice per minute; a model download only when none is on disk |
 | L4 | no audio path at all (client drops audio blocks) and nothing online is timed | honest line-level, say why |
 
 ```text
@@ -207,14 +243,22 @@ lyrics_get    { format: "json" }
 lyrics_search { project: "<id>", limit: 10 }
 lyrics_search { project: "<id>", index: <best> }        # text + detectedFormat
 track_audio_slice { track: "stem:vocals", range: "0-60", mono: true }   # 60 s, 2 s overlap
+lyrics_transcribe.py --discover                         # L3: service / model on disk / download
+lyrics_transcribe.py --audio <dir> --stem vocals --out <lrc>           # L3: the sheet
 lyrics_import { project: "<id>", text: "<lrc>", dryRun: true }          # only when replacing
 lyrics_import { project: "<id>", text: "<lrc>" }
 lyrics_get    { project: "<id>", format: "json" }       # verify wordCount / format
 lyrics_offset { project: "<id>", delta: -0.4, expectRevision: "<rev>" } # only if timing is off
 ```
 
+- **Try the local recogniser before using your own ear.** `scripts/lyrics/lyrics_transcribe.py
+  --discover` settles it cheapest first: a recogniser already answering on this machine → the
+  weights already on disk (reused where they lie) → only then one download. Say which one in a
+  clause ("用本机已有的识别服务" / "复用已下载的模型，不重新下载"), never quote the model name,
+  and never fetch a second copy when `requiresDownload` is false. `--apply` imports the result
+  and reads the counts back.
 - **Word-level is the default output, and the report names its provenance** — `searched`,
-  `transcribed by the agent`, or `catalog text, agent-timed`.
+  `transcribed locally`, `transcribed by the agent`, or `catalog text, agent-timed`.
 - **Slices are capped at 8 MiB inline**: 60 s mono is safe (~5.3 MB), 2 minutes is not. Overlap
   consecutive slices by 2 s, drop the duplicated seam line, and add the slice start to every
   local time. `mcp.py call` writes the WAV to `~/.cache/splitjam/audio/` and prints the path —
@@ -253,7 +297,70 @@ grammar or the slice budget.
   report. If the app is not running or the server is off, say so per §5; nothing was modified.
 - If this client has no `splitjam` skill, the prompt asks for it — install per §1 first.
 
-### Project and track references
+### 4.2 Scores and chord charts: one stem in, a written score out
+
+"Give me the score for the lead guitar" / "把这轨扒成谱" / "read the score" / "import this chord
+chart" are **one job each**, with the choices already made. Details, field tables and failure
+branches live in `references/scores.md`.
+
+**Reading and writing a score.** `score_list` (free) → `score_get` (**one view credit per task**)
+→ write → `score_export` if they want a file. Verify a write from its own `revision` /
+`noteCount` / `barCount`; **never read the score back** — the UI does not either, and that second
+read spends another credit.
+
+```text
+score_list   { project: "<id>" }                                  # free: which stems have a score
+score_get    { project: "<id>", track: "stem:leadGuitar",
+               detail: "measures" }                               # the only read in the task
+score_set    { project: "<id>", track: "stem:leadGuitar", mode: "document",
+               document: <the .score.json>, source: "external", dryRun: true }
+score_set    { … same, dryRun removed … }                         # keep the revision it returns
+score_export { project: "<id>", track: "stem:leadGuitar", format: "musicxml" }
+```
+
+A file a human hands over (a MuseScore export, an old `.musicxml`) goes in as
+`mode: "musicxml"` — same tool, different input. Anything this chain produced itself goes in as
+`document`, because it already has bars and must not be re-quantised.
+
+**When there is no score yet** — transcribe it yourself, locally:
+
+```text
+① score_list                         → no score → transcribe
+② ss2_transcribe.py --discover       → service running / model on disk / download needed
+③ track_audio_slice × N              → 80 s slices, mono, in order (~/.cache/splitjam/audio/)
+④ scripts/score/ss2_transcribe.py    → slices → MusicXML + .score.json (background; minutes)
+⑤ scripts/score/score_merge.py       → merge with the app's melody/chords
+⑥ score_set --mode document --dryRun → ⑦ score_set --mode document → ⑧ verify from ⑦
+```
+
+- **Look before you download.** Step ② settles it, cheapest first: a recogniser already
+  answering on this machine → the model already on disk (reused where it lies) → only then a
+  download. Say which one in a clause ("用本机已有的识别服务" / "复用已下载的模型，不重新下载").
+  A second download while a model exists is a bug: run `--discover`, it lists every URL probed
+  and every directory scanned, then point at the right one with `--head-path` /
+  `--backbone-path` or `SPLITJAM_SS2_MODELS`.
+- **Whole stem by default.** ≤5 minutes: do not ask about the range. >5 minutes: ask **once**
+  ("whole thing, or a section first?"). Never ask about BPM, key or meter — the project has them.
+- **Slice at 80 s, never 90.** 8 MiB is the inline cap; at 48 kHz, 90 s already exceeds it and
+  comes back as text instead of audio.
+- **Say the cost before starting**, in minutes, without promising a fixed number: it is an
+  offline batch job, not a second-long call. Run it in the background and report when it lands.
+  `--discover` already told you whether that includes a ~1.4 GB first download — mention it
+  **before** it starts, not after.
+- **Chords stay the app's.** A transcription supplies melody; the chord track, bar notes and
+  lyrics are re-attached by the app from `chordSegments`. Report `provenance: merged` and say
+  which notes were added.
+- **Drums have no score.** Neither side transcribes them; the score panel routes drums to Drum AI.
+
+**Chord charts.** `chord_sheet_set` = the UI's *import* = Pro. `chord_sheet_patch` = the UI's
+*edit mode* = free, and a rename costs a rename credit. Bulk-loading a chart for a free account
+fails immediately — that is the same wall the UI puts up, not a bug to route around.
+
+Report four lines: what landed (stem, range, note/bar count, key), where it came from
+(`app recognised` / `AI transcription` / `merged` — **never a model name**), the cost in minutes,
+and the undo (`score_delete` + re-recognise).
+
+### 4.3 Project and track references
 
 **Project**: full UUID → UUID prefix → exact name → unique substring. Omit it when only one
 project exists. Ambiguity returns candidates (`E_INVALID_ARG` with a hint) instead of picking
@@ -278,6 +385,9 @@ error, so the code is always visible). Branch on `error.code`:
 | `E_FORBIDDEN` | "SplitJam's permission is too narrow for this call — **Read only** blocks every write, and deleting needs **Edit + delete**. Ask the user to raise Permission in **Settings → MCP Server**. This is not a paywall: do not suggest upgrading, and nothing was modified." |
 | `E_PRO_REQUIRED` + `reason=entitlement` | "This (high-precision separation / multi-stem export / a 4th section) is a Pro feature and this account has no Pro entitlement. The app has already shown its upgrade prompt. **Do not quote prices, do not push, do not buy for them.**" |
 | `E_PRO_REQUIRED` + `reason=quota` | "The free quota is used up (3 separations per 7 days / 3 sections / 3 slices per hour). Next available at X, or Pro lifts the limit." |
+| `E_PRO_PENDING` + `gate` | "The app is showing an upgrade prompt — pick upgrade, restore purchase, or close. I will wait 30 seconds and continue by myself if you upgrade." Then `gate_wait`: `purchased` → replay the same call unchanged, `denied` → "you closed it, nothing was changed", `expired` → ask whether to retry. **There is no "continue once" option; do not look for one** |
+| `E_INVALID_SCORE` | The score payload failed validation (no notes, `start >= end`, MIDI outside 0…127, or over the per-second note ceiling). Name which check failed — do not resend the same payload |
+| `E_NO_BEAT_GRID` on `score_set --mode events` | "This project has no beat grid, so notes in seconds cannot be quantised. Either send a full document (`mode: document`) or set the BPM first." |
 | `E_ENTITLEMENT_UNKNOWN` | "**The purchase state for this account could not be read** (offline or the store service unavailable), so this cannot run. **That does not mean you have to pay.** Retry after `entitlement_refresh`." |
 | `E_CONFLICT_REVISION` | Report the current revision, re-read with `project_get`, then write again. Do not blindly replay the same call. |
 | `E_APP_NOT_FOREGROUND` | Only `entitlement_restore` needs the app in front. Ask the user to bring it forward, then retry. |
@@ -295,6 +405,12 @@ state      revision 7f3a91c2 · written to disk, still there after reopening
 undo       track_pan { track: "Lead Guitar", value: 0 }
 ```
 
+For a score or chord-chart job, add one line — where the content came from:
+
+```
+provenance app recognised · AI transcription · merged (melody added here, chords from the app)
+```
+
 Undo is the inverse call, quoted so the user can run it themselves. Do not paste large JSON
 blobs at the user — the envelope is for you, the four lines are for them. If a warning came
 back (`W_CLAMPED`), the report must carry both numbers: "you asked for 1.4, the free tier
@@ -306,12 +422,15 @@ These exist in the catalog as `implemented: false`, so they are **not exposed as
 Say so instead of improvising:
 
 - separation and audio import — do it in the app (lyrics import **is** supported: `lyrics_import`)
-- transcription inside the app — there is no ASR, and no "recognise lyrics" button to wait
-  for. **You** transcribe: `track_audio_slice` hands out the vocal stem, `lyrics_import` takes
-  the text back (§4.1)
-- chord recognition — only the in-app button triggers it
+- transcription inside the app — there is no ASR in the app and no agent-triggered recogniser
+  **inside it**. Transcribe locally instead: `track_audio_slice` hands out the stem, and
+  `scripts/lyrics/` (service → weights already on disk → one download) or your own ear turns it
+  into lyrics, which `lyrics_import` writes back. Lyrics: §4.1. Score: §4.2 and `scripts/score/`
+- chord recognition — only the in-app button triggers it; reading and editing an existing chart
+  **is** supported (`chord_sheet_get` / `chord_sheet_patch`)
 - user track creation, nested tracks, asset replacement
-- stem/mix export, audio-to-MIDI, staff/tab scores
+- stem/mix export, audio-to-MIDI
+- PDF/PNG rendering of a score outside `score_export` — the app renders it
 - playback transport (play / pause / seek) and recording capture
 - beat re-analysis — the in-app analysis button only
 
@@ -319,13 +438,17 @@ Say so instead of improvising:
 
 ## 8. References
 
-- `references/tools.md` — all 57 tools grouped by category, with parameters
+- `references/tools.md` — all 68 tools grouped by category, with parameters
 - `references/contracts.md` — transport, auth, permission tiers, envelopes, error codes, warnings, revisions
 - `references/tracks.md` — reference resolution, gain clamping, fold vs mute
 - `references/beats.md` — the four beat layers and the three traps
 - `references/lyrics.md` — the whole lyrics chain: what is possible, how to pick a result, the two word-level grammars, the estimation recipe, offset semantics, failure branches
-- `references/recipes.md` — copy-paste playbooks (retime a song, cut sections, start from scratch)
+- `scripts/lyrics/` — the local transcription chain: `--discover` (service → weights on disk → one download), slice time base, enhanced-LRC writer, `--apply` through `lyrics_import`. Setup and contracts: `scripts/lyrics/README.md`
+- `references/scores.md` — the score and chord-chart chain: both data models, the read/write decisions, the entitlement table copied from the UI, gates, the view-credit rule, MusicXML limits, the transcription chain and the merge policy
+- `references/recipes.md` — copy-paste playbooks (retime a song, cut sections, start from scratch, transcribe a stem, import a chord chart)
+- `scripts/preflight.py` — what works on this machine, in one screen (files, python, app+token, both recognition chains); stdlib only, downloads nothing
 - `scripts/doctor.sh` — one-shot health check translated into plain language
 - `scripts/snapshot.sh` — save a JSON snapshot of a project before changing it
 - `scripts/gen-tools.sh` — regenerate `references/tools.md` from a running app
 - `scripts/mcp.py` — the caller behind those three; `health` / `tools` / `call` / `snapshot`
+- `scripts/score/` — the local transcription chain (`score_engine.py` decides service → model on disk → download, `ss2_transcribe.py` → MusicXML, `score_merge.py`, `chord_from_app.py`); setup, models and licence live in its own `README.md`

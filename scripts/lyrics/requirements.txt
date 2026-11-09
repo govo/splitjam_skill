@@ -1,0 +1,15 @@
+# Lyrics chain — local speech recognition.
+#
+#   python3 -m venv ~/.venvs/splitjam-lyrics
+#   ~/.venvs/splitjam-lyrics/bin/pip install -r requirements.txt
+#
+# faster-whisper is the recommended runtime (CTranslate2, no torch). openai-whisper is an
+# alternative that can also reuse a `.pt` checkpoint you already have in ~/.cache/whisper:
+#   pip install openai-whisper
+faster-whisper>=1.0.3
+huggingface_hub>=0.24
+numpy>=1.26
+scipy>=1.11
+# Optional: float and compressed WAV. Without it the chain falls back to stdlib `wave`,
+# which only reads plain PCM WAV files.
+soundfile>=0.12

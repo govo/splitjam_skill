@@ -1,8 +1,16 @@
 # Tool reference
 
-All 57 tools the app exposes over MCP. Mirrors `tools/list` — run
-`SPLITJAM_TOKEN=<token> ./scripts/gen-tools.sh` against a running app to regenerate and
-diff.
+All tools the app exposes over MCP — 68 on schema 3. This file was generated from a build that
+answered 57 and still lacks the score, chord-sheet and gate entries; when the app reports 68,
+regenerate before trusting the count:
+
+```bash
+SPLITJAM_TOKEN=<token> ./scripts/gen-tools.sh
+```
+
+Mirrors `tools/list` — run it against a running app to regenerate and diff. Until then, the
+authoritative parameter list for the eleven newer tools is `references/scores.md` §2, and
+`scripts/mcp.py tools` prints the live catalog.
 
 Tool name = operation id with `.` replaced by `_` (`track.audio.slice` → `track_audio_slice`).
 Some clients prefix them with the server name, e.g. `mcp__splitjam__track_gain`.

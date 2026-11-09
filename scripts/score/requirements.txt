@@ -1,0 +1,27 @@
+# Pinned to the model repository's own requirements.txt. Do not "upgrade to latest":
+# the decoder head loads with trust_remote_code=True and was measured against these exact
+# versions. Pair these with a Python 3.11 virtualenv.
+#
+#   python3.11 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+#
+# torch 2.8 / transformers 4.45.2 is the combination the upstream code was verified with.
+# Apple Silicon: the default wheel is CPU + MPS. CUDA users install their own index-url.
+torch==2.8.0
+torchaudio==2.8.0
+transformers==4.45.2
+huggingface-hub==0.36.0
+safetensors==0.5.3
+numpy==1.24.3
+scipy==1.13.1
+
+# Used by the model's remote code for its own notation exports. The skill's scripts do not
+# import them directly, but the upstream package does, so they stay pinned here.
+mir_eval==0.8.2
+pretty_midi==0.2.10
+mido==1.3.3
+
+# WAV reading and resampling without ffmpeg — the machine may not have it installed.
+soundfile==0.12.1
+
+# setuptools provides distutils shims that torch 2.8 still imports on some builds.
+setuptools==78.1.1
