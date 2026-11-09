@@ -436,6 +436,21 @@ Say so instead of improvising:
 
 `capabilities` is the authority: anything not in `tools/list` cannot be called.
 
+**Version skew is normal, and it has one correct answer.** This skill is written for schema 3
+with 68 tools, but the installed app decides what exists. Read `toolCount` once — `ping`,
+`project_list`, `scripts/mcp.py doctor`, or `scripts/preflight.py` all report it:
+
+| `toolCount` | What it means | What to do |
+| --- | --- | --- |
+| 68 | score, chord-chart and gate tools exist | work normally |
+| 57 | older build: **no** `score_*`, no `chord_sheet_*`, no `gate_wait` | say the app build is older than this skill and needs updating; do the lyrics chain as usual |
+| other | not this skill's contract | treat as unknown and report the number |
+
+Calling one of the missing tools returns `E_UNSUPPORTED` with `Unknown tool "<name>"` — that is
+a version gap, not a bug in the request and not something to retry with different arguments.
+Never invent a score result when the tool is absent: the honest report is "this build has no
+score tools; update SplitJam and I will transcribe the stem".
+
 ## 8. References
 
 - `references/tools.md` — all 68 tools grouped by category, with parameters
