@@ -1,20 +1,25 @@
 ---
 name: splitjam
-description: Drive the running SplitJam / StemsPlayer app on macOS over its local MCP server (68 tools) — projects, tracks (gain/pan/mute/solo/fold), beat grid, sections, chords, scores, chord charts, peaks, WAV slices, lyric sheets. Lyrics chain — search, pick the recording, word timing, import, offset ("find the lyrics", "搜歌词 / 找歌词", "识别歌词", "逐词歌词 / 卡拉OK歌词 / 歌词打轴", "word-by-word", "the lyrics are out of sync"). Score chain — stem to MusicXML ("扒成谱", "把主音吉他扒成谱", "give me the score", "read the score", "export MusicXML", "import this chord chart", "change bar 3 to Am"). The app has no ASR — track_audio_slice hands out the stem, scripts/lyrics/ transcribes it here (service first, weights on disk next, download last), and scripts/score/ does the same for scores. Also "set the BPM to 92", "mute the bass", "chorus from 1:12 to 1:36". Needs SplitJam running with MCP Server on; calls go through scripts/mcp.py with the token from Settings, so no client MCP config is needed.
+description: Drive the running SplitJam / StemsPlayer app on macOS over its local MCP server (62 tools) — projects (including building a project from a file and running separation / instrument refinement), tracks (gain/pan/mute/solo/fold), beat grid, sections, chords, scores, chord charts, peaks, WAV slices, lyric sheets. Lyrics chain — search, pick the recording, word timing, import, offset ("find the lyrics", "搜歌词 / 找歌词", "识别歌词", "逐词歌词 / 卡拉OK歌词 / 歌词打轴", "word-by-word", "the lyrics are out of sync"). Score chain — stem to MusicXML ("扒成谱", "把主音吉他扒成谱", "give me the score", "read the score", "export MusicXML", "import this chord chart", "change bar 3 to Am"). The app has no ASR — track_audio_slice hands out the stem, scripts/lyrics/ transcribes it here (service first, weights on disk next, download last), and scripts/score/ does the same for scores. Also "set the BPM to 92", "mute the bass", "chorus from 1:12 to 1:36". Needs SplitJam running with MCP Server on; calls go through scripts/mcp.py with the token from Settings, so no client MCP config is needed.
 metadata:
-  version: "1.4.0"
-  requires: SplitJam with the MCP server (schema 3, 68 tools)
+  version: "1.6.0"
+  app_version: "2.4.1"
+  requires: SplitJam 2.4.1 (BUILD 343) or newer, with the MCP server on (schema 3, 62 tools on 2.4.1)
 ---
 
 # SplitJam over MCP
 
 The app hosts a **Model Context Protocol server** on `127.0.0.1:48321/mcp` (Streamable
-HTTP, JSON-RPC 2.0) and exposes **68 tools**. There is no CLI to install and no
-intermediate binary: an agent that has this server in its config calls the tools directly.
+HTTP, JSON-RPC 2.0). This document describes **SplitJam 2.4.1 (BUILD 343)**, which exposes
+**62 tools** — that is the build the tool list, the version map and every example here were
+verified against. A build that also ships the score tools answers 68; count them with
+`mcp.py tools` rather than assuming. There is no CLI to install and no intermediate binary:
+an agent that has this server in its config calls the tools directly.
 
-Everything else happens on this Mac. No upload, no daemon, no TCC permission — the server
-only listens on loopback, and access is decided by one bearer token. One exception:
-`lyrics_search` queries public lyrics sources from the app; no project data leaves the Mac.
+Everything else happens on this Mac. The server only listens on loopback, and access is
+decided by one bearer token. Two exceptions worth knowing: `lyrics_search` queries public
+lyrics sources from the app, and audio comes in over the app's own `/v1/upload` endpoint
+(same port, same token) — no project data leaves the Mac.
 
 **So the app must be running, with the server switched on.** When it is not, nothing
 answers and the request never happens — retrying a thousand times changes nothing. That is
@@ -56,6 +61,12 @@ not a flaky failure, it is a missing precondition.
    unchanged, `denied` → stop and say nothing changed, `expired` → stop and ask. There is no
    "continue once" button, and re-issuing the blocked call with different parameters is the
    same dodge as rule 6.
+
+9. **Separation is a job, never a blocking call.** `project_create`, `separation_run` and
+   `separation_extension` return a job id in well under a second; the model runs for seconds to
+   minutes afterwards. Poll `separation_job` until `state` leaves `running` — do not assume the
+   stems exist, and do not re-issue the start call (a second start while one runs is `E_BUSY`).
+   The same rule covers the free-plan counters: a finished job is one separation spent.
 
 ## 1. Installing the skill, then connecting
 
@@ -215,6 +226,9 @@ server name (`mcp__splitjam__track_gain`). Arguments are shown as JSON.
 | "import these lyrics" | `lyrics_import {project:"<id>", text:"<lrc>"}` | replaces existing lyrics; supports `dryRun` / `expectRevision` |
 | "shift the lyrics 0.3s later" | `lyrics_offset {delta:0.3}` | exactly one of `offset` (absolute), `delta`, `reset:true` |
 | "which file is this track" | `track_audio_file {track:"<track>"}` | |
+| "build a project from this file" / "把这个音频建成项目" | `mcp.py upload <file>` → `project_create { upload, name, model }` → poll `separation_job` | `model: "none"` imports without separating |
+| "separate this project" / "跑一下分轨" | `separation_run { project, model }` → poll `separation_job` | only for a project imported with `model: "none"` |
+| "split the guitar / brass / sax / vocals out" / "细分一下" | `separation_extension { project, stems }` → poll `separation_job` | Pro (`stem_split_pro`); inputs must already exist |
 | "can I use high-precision separation" | `entitlement_get` → `stem_split_pro.allowed` | if not, say it is Pro-only and name the free tiers |
 | "how many separations left" | `entitlement_get` → `weekly_separation_limit` | report remaining + `resets_at` |
 | "what can you do" | `capabilities` | op list with `requires`, `constraint`, `permission`, `allowed` — cheaper and more accurate than guessing |
@@ -360,7 +374,66 @@ Report four lines: what landed (stem, range, note/bar count, key), where it came
 (`app recognised` / `AI transcription` / `merged` — **never a model name**), the cost in minutes,
 and the undo (`score_delete` + re-recognise).
 
-### 4.3 Project and track references
+### 4.3 Projects that do not exist yet, and stems that do not exist yet
+
+Three writes create real work, and all three are **jobs, not instant results** — they
+arrived in **SplitJam 2.4.1 (BUILD 343)**, so a 57-tool build has none of them:
+
+| Op | What it does |
+| --- | --- |
+| `project_create` | imports one audio/video file as a new project, and optionally separates it in the same run |
+| `separation_run` | separates a project that was imported without separation (`model: "none"`) |
+| `separation_extension` | refines a separated project into instrument sub-stems |
+
+```text
+mcp.py upload "song.wav"                                  → upload id
+mcp.py call project_create upload=<id> name="Song" model=6-stem stems="brass,saxophone"
+mcp.py call separation_job id=<job>                       → stage / progress / projectId
+mcp.py call separation_extension project=<id> stems="bowedStrings" quality=fast
+mcp.py call separation_cancel id=<job>                    # only if the user asks
+```
+
+- **Audio gets in by upload, not by path.** The app is sandboxed: it cannot read
+  `~/Documents/...` even though the agent can. `mcp.py upload` POSTs the bytes to `/v1/upload`
+  (same port, same token) and prints an id; pass that id as `upload`. `path` works only for
+  files the app already sees — and the sandbox blocks `open()`, not `stat()`, so a path can
+  look fine in `dryRun` and still fail on the real call; trust the upload channel instead.
+  An upload is consumed by the import that uses it.
+- **64 MB per file.** A full-length lossless WAV does not fit; trim it first. Over the limit
+  the transport answers `413` with `E_INVALID_ARG` and writes nothing (`mcp.py upload` refuses
+  it client-side with the same message). This is a transport limit, not a plan limit — Pro
+  does not lift it.
+- **One separation at a time.** A second `separation_run` / `separation_extension` while a job
+  is running returns `E_BUSY`: nothing is queued and nothing is started. Batch work is a loop —
+  start, poll `separation_job` until it settles, then start the next one.
+- **Refinement keys are what the user says, not model names**: `leadRhythm`, `acoustic`,
+  `bowedStrings`, `synth`, `brass`, `saxophone`, `backVocal`, `maleFemale`, `guitarExtract`.
+  `quality: "precise"` adds the extra model for lead/rhythm (slower, better separation).
+  A job payload echoes the plan back as `requestedStems`, so one `separation_job` response
+  tells you what was asked for and what actually landed (`stems`).
+- **Inputs must already exist.** brass / saxophone / bowedStrings / synth read `other`,
+  backVocal / maleFemale read `vocals`, acoustic and leadRhythm read `guitar`. A 4-stem project
+  has no guitar, so it cannot give you `acoustic` — the tool says which input is missing instead
+  of running an empty pass. This is the whole reason `6-stem` is the default.
+- **Free-plan limits are the app's own, in the app's order**: 3 imports per window
+  (`draft_trim_limit`), then 3 separations per 7 days (`weekly_separation_limit`), then Pro for
+  high-precision / guitarist / any refinement (`stem_split_pro`). `E_PRO_REQUIRED` with
+  `reason=quota` carries `limit.free/used/remaining/resetsAt`; a blocked call changes nothing and
+  the app shows its own upgrade prompt. Do not retry, do not split one job into smaller ones.
+- **A missing model is `E_MODEL_MISSING`, not a silent download.** Name the model and the size,
+  and tell the user to fetch it in Settings → Models. Nothing was started.
+- **The app shows what it is doing.** A finished separation opens the project in the player; that
+  is expected, not a bug to apologise for.
+- **A finished job's `revision` is already stale on a fresh import.** Importing triggers
+  beat analysis, so the revision a `project_create` payload carries differs from the one
+  `project_list` reports a second later. Read the revision again before passing
+  `expectRevision`; do not reuse the job's value in a follow-up write.
+- Report four lines: what landed (project, stems, model), where it came from (`imported` /
+  `separated` / `refined`), how long the job took, and the undo. The undo is honest: this build
+  has no `project.deleted` tool, so removing a project is a user action in the app; a refinement
+  can only be added to (hiding it is `track_extension` with `visible: false`).
+
+### 4.4 Project and track references
 
 **Project**: full UUID → UUID prefix → exact name → unique substring. Omit it when only one
 project exists. Ambiguity returns candidates (`E_INVALID_ARG` with a hint) instead of picking
@@ -416,35 +489,39 @@ blobs at the user — the envelope is for you, the four lines are for them. If a
 back (`W_CLAMPED`), the report must carry both numbers: "you asked for 1.4, the free tier
 caps at 1.0, 1.0 was written".
 
-## 7. Not supported in this version
+## 7. Not supported in this version (2.4.1)
 
 These exist in the catalog as `implemented: false`, so they are **not exposed as tools**.
 Say so instead of improvising:
 
-- separation and audio import — do it in the app (lyrics import **is** supported: `lyrics_import`)
+- mix / stem export, audio-to-MIDI, user track creation, nested tracks, asset replacement —
+  import and separation **are** supported now (`project_create`, `separation_run`,
+  `separation_extension`)
+- project deletion and stem compression — still app-only (`project.delete` / `project.compress`
+  are not implemented)
 - transcription inside the app — there is no ASR in the app and no agent-triggered recogniser
   **inside it**. Transcribe locally instead: `track_audio_slice` hands out the stem, and
   `scripts/lyrics/` (service → weights already on disk → one download) or your own ear turns it
   into lyrics, which `lyrics_import` writes back. Lyrics: §4.1. Score: §4.2 and `scripts/score/`
-- chord recognition — only the in-app button triggers it; reading and editing an existing chart
-  **is** supported (`chord_sheet_get` / `chord_sheet_patch`)
-- user track creation, nested tracks, asset replacement
-- stem/mix export, audio-to-MIDI
+- chord recognition — only the in-app button triggers it. Reading and editing an existing chart
+  through `chord_sheet_*` exists only on the 68-tool build; this one has no such tools
 - PDF/PNG rendering of a score outside `score_export` — the app renders it
 - playback transport (play / pause / seek) and recording capture
 - beat re-analysis — the in-app analysis button only
 
 `capabilities` is the authority: anything not in `tools/list` cannot be called.
 
-**Version skew is normal, and it has one correct answer.** This skill is written for schema 3
-with 68 tools, but the installed app decides what exists. Read `toolCount` once — `ping`,
-`project_list`, `scripts/mcp.py doctor`, or `scripts/preflight.py` all report it:
+**Version skew is normal, and it has one correct answer.** This skill documents schema 3 with
+62 tools on SplitJam 2.4.1 (BUILD 343), but the installed app decides what exists. Read
+`toolCount` once — `ping`, `project_list`, `scripts/mcp.py doctor`, or `scripts/preflight.py`
+all report it. Per-tool "since which version" lives in `references/versions.md`.
 
-| `toolCount` | What it means | What to do |
-| --- | --- | --- |
-| 68 | score, chord-chart and gate tools exist | work normally |
-| 57 | older build: **no** `score_*`, no `chord_sheet_*`, no `gate_wait` | say the app build is older than this skill and needs updating; do the lyrics chain as usual |
-| other | not this skill's contract | treat as unknown and report the number |
+| `toolCount` | Build | What it means | What to do |
+| --- | --- | --- | --- |
+| 68 | later line, ships the score tools | score, chord-chart and gate tools exist | work normally |
+| 62 | **2.4.1, BUILD 343** | this build: **has** `project_create` / `separation_run` / `separation_extension` / `separation_job` / `separation_cancel`, no `score_*` | separation chain works as written; skip §4.2 |
+| 57 | 2.3.x – 2.4.1 (BUILD ≤ 342) | older build: **no** `score_*`, no `chord_sheet_*`, no `gate_wait`, **no `separation_*` and no `project_create`** | import and separation are UI-only there: say so instead of improvising |
+| other | not this skill's contract | treat as unknown and report the number | |
 
 Calling one of the missing tools returns `E_UNSUPPORTED` with `Unknown tool "<name>"` — that is
 a version gap, not a bug in the request and not something to retry with different arguments.
@@ -453,7 +530,9 @@ score tools; update SplitJam and I will transcribe the stem".
 
 ## 8. References
 
-- `references/tools.md` — all 68 tools grouped by category, with parameters
+- `references/tools.md` — all 62 tools of this build grouped by category, with parameters
+- `references/versions.md` — **which app version introduced which tool**; the version timeline
+  (2.1.0 → 2.4.1) and all 62 tools grouped by the build that first shipped them
 - `references/contracts.md` — transport, auth, permission tiers, envelopes, error codes, warnings, revisions
 - `references/tracks.md` — reference resolution, gain clamping, fold vs mute
 - `references/beats.md` — the four beat layers and the three traps
@@ -465,5 +544,7 @@ score tools; update SplitJam and I will transcribe the stem".
 - `scripts/doctor.sh` — one-shot health check translated into plain language
 - `scripts/snapshot.sh` — save a JSON snapshot of a project before changing it
 - `scripts/gen-tools.sh` — regenerate `references/tools.md` from a running app
+- `scripts/gen-versions.py` — regenerate `references/versions.md` from the app repo's git
+  history (`SPLITJAM_REPO=…` to point at another checkout)
 - `scripts/mcp.py` — the caller behind those three; `health` / `tools` / `call` / `snapshot`
 - `scripts/score/` — the local transcription chain (`score_engine.py` decides service → model on disk → download, `ss2_transcribe.py` → MusicXML, `score_merge.py`, `chord_from_app.py`); setup, models and licence live in its own `README.md`

@@ -45,6 +45,7 @@ import pathlib
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_URL = "http://127.0.0.1:48321/mcp"
@@ -331,6 +332,93 @@ def cmd_call(args) -> int:
     return 1 if result.get("isError") else 0
 
 
+def upload_url(mcp_url: str) -> str:
+    """上传端点与 /mcp 同端口、同 token，只是路径不同。"""
+    base = mcp_url.rstrip("/")
+    if base.endswith("/mcp"):
+        base = base[: -len("/mcp")]
+    return base + "/v1/upload"
+
+
+def post_bytes(url: str, data: bytes, token: str, timeout: float) -> tuple[int, bytes]:
+    """POST 原始字节。上传走的是文件本身，不做 base64，也不套 JSON。"""
+    headers = {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(len(data)),
+        "Authorization": f"Bearer {token}",
+    }
+    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    try:
+        with OPENER.open(request, timeout=timeout) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+    except urllib.error.URLError as error:
+        reason = getattr(error, "reason", error)
+        raise Failure(
+            f"Nothing answered at {url} ({reason}).",
+            3,
+            "SplitJam is not running, or the MCP server is off. Open the app and turn on "
+            "Settings → MCP Server.",
+        )
+    except TimeoutError:
+        raise Failure(
+            f"{url} accepted the connection but did not answer in {timeout:g} s.",
+            3,
+            "Large files over a slow disk can take a while; raise --timeout.",
+        )
+
+
+def cmd_upload(args) -> int:
+    """把本地文件交给 App，换一个 upload id，再喂给 project_create。
+
+    MCP 工具的参数是 JSON，装不下几 MB 的音频；而 App 是沙盒 App，读不了
+    ~/Documents 里的绝对路径。这一条通道让文件"交进去"而不是"指过去"。
+    """
+    path = pathlib.Path(args.path).expanduser()
+    if not path.is_file():
+        raise Failure(f"No file at {path}", 2)
+
+    token = find_token(args.token)
+    if not token:
+        raise Failure(
+            "No token available.",
+            11,
+            f"Copy it from SplitJam → Settings → MCP Server into {TOKEN_FILE} (0600) "
+            "or $SPLITJAM_TOKEN.",
+        )
+
+    name = args.name or path.name
+    data = path.read_bytes()
+    size_mb = len(data) / 1_000_000
+    if len(data) > 64 * 1024 * 1024:
+        raise Failure(
+            f"{path} is {size_mb:.1f} MB; the app accepts up to 64 MB per upload.",
+            2,
+            "Trim the file first. Nothing was uploaded.",
+        )
+
+    status, payload = post_bytes(
+        f"{upload_url(args.url)}?name={urllib.parse.quote(name)}",
+        data,
+        token,
+        args.timeout,
+    )
+    try:
+        body = json.loads(payload or b"{}")
+    except json.JSONDecodeError:
+        body = {}
+
+    if status != 200 or not body.get("ok"):
+        error = body.get("error") or {}
+        message = error.get("message") or payload[:200].decode("utf-8", "replace")
+        raise Failure(f"upload failed: HTTP {status} — {message}", 12, error.get("hint"))
+
+    print(f"upload   {body.get('upload')}  {name}  {size_mb:.2f} MB")
+    print(json.dumps(body, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_doctor(args) -> int:
     token = find_token(args.token)
     print(f"endpoint : {args.url}")
@@ -572,6 +660,12 @@ def main() -> int:
                              help="socket timeout in seconds (default 20; gate_wait is sized "
                                   "from its own timeoutMs, plus 15 s)")
 
+    upload_parser = sub.add_parser("upload", help="POST a file to /v1/upload, print the upload id")
+    upload_parser.add_argument("path")
+    upload_parser.add_argument("--name", default=None, help="file name the app should see")
+    upload_parser.add_argument("--timeout", type=float, default=300.0,
+                               help="socket timeout in seconds (default 300)")
+
     sub.add_parser("doctor", help="presence, token, permission, tool count")
 
     snapshot_parser = sub.add_parser("snapshot", help="save every readable surface of a project")
@@ -581,7 +675,7 @@ def main() -> int:
     args = parser.parse_args()
     handler = {
         "health": cmd_health, "tools": cmd_tools, "call": cmd_call,
-        "doctor": cmd_doctor, "snapshot": cmd_snapshot,
+        "doctor": cmd_doctor, "snapshot": cmd_snapshot, "upload": cmd_upload,
     }[args.command]
     try:
         return handler(args)

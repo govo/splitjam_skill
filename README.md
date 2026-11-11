@@ -17,7 +17,7 @@ listens to `track_audio_slice` output and writes the lyrics back — and the out
 word-level.
 
 There is nothing else to install for the tool layer: the app hosts the server itself
-(`http://127.0.0.1:48321/mcp`, 68 tools, Streamable HTTP) and the skill talks to it through
+(`http://127.0.0.1:48321/mcp`, 62 tools on SplitJam 2.4.1, Streamable HTTP) and the skill talks to it through
 `scripts/mcp.py` — **no MCP client config to write, nothing to restart**. Registering the same
 URL in a client that speaks MCP natively still works, but it is optional.
 
@@ -113,7 +113,8 @@ machine, exit 1 when the app or the token is the problem.
 splitjam_skill/                 # the repo root is the skill
 ├── SKILL.md                    # the part read every session (hard rules, intents, reporting)
 ├── references/
-│   ├── tools.md                # all 68 tools with parameters — mirrors tools/list
+│   ├── tools.md                # all 62 tools with parameters — mirrors tools/list
+│   ├── versions.md             # which app version introduced which tool
 │   ├── contracts.md            # transport, auth, permission tiers, envelopes, error codes
 │   ├── tracks.md               # reference resolution, clamping, fold vs mute
 │   ├── beats.md                # the four beat layers
@@ -126,6 +127,7 @@ splitjam_skill/                 # the repo root is the skill
     ├── doctor.sh               # health check rendered as plain language
     ├── snapshot.sh             # JSON snapshot of a project before changing it
     ├── gen-tools.sh            # regenerate references/tools.md from a running app
+    ├── gen-versions.py         # regenerate references/versions.md from the app repo's git history
     ├── lyrics/                 # service → local weights → download; ASR → enhanced LRC → import
     │   ├── lyrics_transcribe.py  # the chain: discover, slice, recognise, write, --apply
     │   ├── lyrics_engine.py      # which recogniser runs, and why
@@ -184,8 +186,10 @@ python3 -c "import re,pathlib; d=re.search(r'^description: (.*)$', pathlib.Path(
 
 ## Version
 
-`SKILL.md`'s `metadata.version` tracks the app's automation contract. Current: schema 3,
-MCP protocol 2025-06-18, 68 tools, permission tiers `read` / `edit` / `own`.
+`SKILL.md`'s `metadata.version` tracks the app's automation contract. Current: **SplitJam
+2.4.1 (BUILD 343)**, schema 3, MCP protocol 2025-06-18, 62 tools, permission tiers
+`read` / `edit` / `own`. Per-tool introduction versions, and which app versions shipped
+what, are in `references/versions.md`.
 
 The floor matters. `scripts/doctor.sh` reads `/health` fields (`protocolVersion`,
 `schemaVersion`, `permission`, `toolCount`) that only exist on the MCP build, and the whole
