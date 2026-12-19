@@ -48,7 +48,7 @@ score_set     { project?, track, range?, mode: "events"|"document"|"musicxml",
                 events?: [ { start, end, midi, velocity? } ],
                 document?: { bpm, beatsPerBar, beatUnit, keyFifths, measures[], boundaries[] },
                 musicxml?: string,              // ≤ 2 MB
-                source?: "sheetstage2"|"external"|"manual", replaceAll?, dryRun?, expectRevision? }
+                source?: "ai"|"external"|"manual"|"merged", replaceAll?, dryRun?, expectRevision? }
 score_delete  { project?, track, range?, confirm: true }
 score_export  { project?, track, range?, format: "musicxml"|"pdf"|"png" }
 
@@ -118,9 +118,16 @@ range, the cache entry too — the stem goes back to "never recognised".
 | `document` | measures, 16th ticks, boundaries in seconds | writes an override, no re-quantisation | the source already has bar structure and must not be re-gridded |
 | `musicxml` | MusicXML text | parsed in-app → `Score` → `document` | a human or another tool hands over a score |
 
-`events` needs a beat grid. If the project has none it fails with `E_NO_BEAT_GRID` (a synthetic
-120 BPM grid would silently produce a wrong score) — switch to `document`, or set
-`beat_mode` / `beat_bpm` first.
+`events` does not need a beat grid. The app builds the document from the project's own analysis
+(`scoreBuildContext`); when the project has none it falls back to its defaults — 120 BPM, 4 beats
+per bar, evenly spaced bars — and still writes. So a project without analysis does not fail, it
+writes against a grid that is not the song's: read `beat_get` first and say so in the report.
+(Older notes in this file claimed `E_NO_BEAT_GRID` here; that code is raised by the beat and
+section tools, never by `score_set`.)
+
+What `events` does enforce, per write: `start < end`, MIDI 0…127, every note inside the
+requested `range` (±1 s), and at most `max(120, rangeSeconds × 8)` notes — a brake on
+hallucination, not a quota. Over the cap, split the range; never thin the notes to fit.
 
 ## 3. `.splitjamchords` — the chord chart's exchange format
 
@@ -318,6 +325,11 @@ range hoping for more.
 Audio comes from the app, notes go back through `score_set`. Nothing is uploaded, no new export
 tool is needed.
 
+Two ears can do the listening — the local sheet model (§10.3) or a stronger model the user
+already runs (§13). **Which one runs is the user's recorded choice**: run
+`scripts/score_pref.py show` before the first score job and ask only when it says `needsAsk`.
+The slicing budget (§10.1) and the range rule (§10.2) are the same on both routes.
+
 ### 10.1 Audio has to be sliced at 80 s
 
 `track_audio_slice` caps a single `range` at 5 minutes, but the real limit is the **8 MiB inline
@@ -409,8 +421,8 @@ transcription — that is the difference between "your score, filled in" and "a 
 | gate `denied` | "You closed the prompt in the app, so nothing ran. Nothing was changed." |
 | gate `expired` | "The prompt timed out. Want to try again?" |
 | `E_ENTITLEMENT_UNKNOWN` | "The purchase state could not be read — that does not mean you have to pay." unchanged wording |
-| `E_NO_BEAT_GRID` | "This project has no beat grid, so notes in seconds cannot be quantised. Either write a full document, or set the BPM first." |
-| `E_INVALID_SCORE` | The payload failed validation (empty, `start >= end`, MIDI outside 0…127, or over the per-second note ceiling). Report which check failed; do not retry the same payload |
+| `E_NO_BEAT_GRID` | Raised by beat / section tools only. A `score_set --mode events` write never raises it: without a beat analysis the app falls back to 120 BPM, 4 beats per bar, evenly spaced bars — so say the notes were quantised on the app's defaults, not on the song's grid |
+| `E_INVALID_ARG` on a score write | The payload failed validation (empty, `start >= end`, MIDI outside 0…127, a note outside the requested range, or over the per-second note ceiling). The message names the offending item — quote it; do not retry the same payload. There is no `E_INVALID_SCORE` code |
 
 ## 12. Undo
 
@@ -422,3 +434,88 @@ transcription — that is the difference between "your score, filled in" and "a 
 | anything at all | every write returns `snapshotId`; the app can roll back to it |
 
 Report the undo call with its arguments, so the user can run it without you.
+
+## 13. The stronger-model route, and the recorded choice
+
+A stem can be transcribed by the local sheet model (§10.3) or by a stronger model the user
+already runs — GPT-6.3 and the like — which reads the stem audio itself. The second is usually
+more accurate, and it costs no download, so the skill asks once and remembers.
+
+### 13.1 The record
+
+`scripts/score_pref.py` owns one small file, `~/.config/splitjam/score-model.json` (0600):
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "askedAtSkillVersion": "1.8.0",          // the skill version the question was asked for
+  "strongModel": { "available": true, "name": "GPT-6.3" },
+  "prefer": "strong",                       // "strong" | "local"
+  "updatedAt": "2026-12-19T04:01:11+00:00"
+}
+```
+
+| Command | Does |
+| --- | --- |
+| `score_pref.py show` | JSON: `needsAsk`, `reason`, `route`, `strongModel`, `skillVersion`. Reads only |
+| `score_pref.py show --brief` | the same in one line, for a report |
+| `score_pref.py set --strong-model "GPT-6.3" --prefer strong` | the user runs that model and wants it to listen |
+| `score_pref.py set --strong-model "GPT-6.3" --prefer local` | the model exists, the local sheet model still transcribes |
+| `score_pref.py set --no-strong-model` | no stronger model in use — the local route, no second question |
+| `score_pref.py clear` | forget it; the next score job asks again |
+
+`needsAsk` is true when nothing is recorded, when the file is unreadable, when the record is
+incomplete, **or when `askedAtSkillVersion` differs from `SKILL.md`'s `metadata.version`** —
+that last one is what re-opens the question after a skill update.
+
+Rules that keep it from becoming an interview:
+
+- ask **only** when a score has to be produced from audio, and only when `needsAsk` is true;
+- ask the two questions in order, and the second only if the first was answered yes;
+- a one-off override ("这次用本地的") applies to that job and is **not** recorded — only
+  "以后都用 X" is a `set`;
+- never ask it for lyrics, beats, mixing or chord charts.
+
+### 13.2 How the audio reaches the model
+
+The app has no ASR, so the model has to be handed the stem:
+
+| Client | What happens | What the model needs |
+| --- | --- | --- |
+| native MCP client | `track_audio_slice` returns the WAV as an `audio` content block in the same result | audio input in context |
+| this skill's CLI | `mcp.py call track_audio_slice …` writes the WAV to `~/.cache/splitjam/audio/` and prints the path (`--audio-dir` moves it, `--no-audio` drops it) | the ability to read an audio file |
+
+Slicing is the same budget as §10.1 — **80 s, mono, 8 MiB inline cap**. If neither path can
+deliver audio to the model, say so and fall back to the local route. Writing notes nobody
+heard is the one thing this route must never do.
+
+### 13.3 Writing what was heard
+
+`mode: "events"` is the right write for this route: the model produces note times, the app
+quantises them onto the project's own grid, and chords and lyrics stay the app's.
+
+```text
+① score_list                                   # free — does a score already exist
+② score_pref.py show                            # route: "strong"
+③ track_audio_file { track }                    # E_NOT_FOUND = the project was never separated
+④ track_audio_slice { track, range: "0-80", mono: true }   # × N, contiguous
+⑤ listen → [{ start, end, midi, velocity? }] in project seconds
+⑥ score_set { track, mode: "events", source: "ai", events: [...], dryRun: true }
+⑦ score_set { … dryRun removed … }              # keep the revision it returns
+⑧ verify from ⑦ — noteCount / barCount / revision, never a second score_get
+```
+
+| Rule | Value | Why |
+| --- | --- | --- |
+| time base | **absolute project seconds**; `slice start + local time` | the app stores notes relative to the range start and re-shifts them |
+| `start` / `end` | `start < end`, both finite | otherwise `E_INVALID_ARG` names the event |
+| `midi` | 0…127 | outside → `E_INVALID_ARG` |
+| range | every note inside the requested `range`, ±1 s | pass `range: "start-end"` when writing one section |
+| density | ≤ `max(120, rangeSeconds × 8)` notes per write | split the range; never thin notes silently |
+| `source` | `"ai"` | the enum is `ai` / `external` / `manual` / `merged`; no model name goes into the app |
+| permission | **Edit + delete** tier | `score_set` is destructive by contract |
+| side effect | an `events` write clears an override on that stem + range | a hand-written `document` for the same range is replaced |
+| no beat analysis | still writes, on the app's defaults (120 BPM, 4/4, even bars) | read `beat_get` first and say which grid was used |
+
+Overlap between slices duplicates notes at the seam — use contiguous ranges, or drop the
+duplicate explicitly. Drums have no score on this route either; the app routes them to Drum AI.

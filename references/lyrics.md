@@ -23,7 +23,7 @@ it hands out the separated vocal stem, and it takes back whatever lyrics text yo
 | "it must already have the lyrics somewhere" | three public catalogs | `lyrics_search` |
 | "word-by-word / karaoke timing" | you write the word tags, or the catalog entry already has them | you / source |
 | "the whole thing is 0.4s early" | one global shift | `lyrics_offset` |
-| "this one line is wrong" | edit the LRC text in the app's import panel | user |
+| "this one line is wrong / too early" | that line moves alone; its neighbours stay put | `lyrics_line_offset` |
 
 So "identify the lyrics" = **get the words from a catalog or from your own ears, then write
 word-level timing**. The user does not need the division of labour explained, but the report
@@ -286,6 +286,29 @@ For timing the model has **two** offsets and only one of them is yours:
 - One systematic shift per session. Two rounds means the sheet belongs to another recording:
   re-search by duration, or re-check the slice start you used as the time base.
 - `reset: true` clears the user offset but leaves the file's own offset intact.
+
+### One line only
+
+`lyrics_offset` moves everything, so it cannot fix a single line. For that:
+
+```
+lyrics_get        { format: "json" }          → count the lines; they are 1-based in order
+lyrics_line_offset { line: 7, delta: -0.3 }   → that line only, 0.3 s earlier
+lyrics_line_offset { line: 7, start: 62.4 }   → or place its start exactly
+```
+
+Rules that matter when you report back:
+
+- **Neighbours do not move**, in either direction. This is deliberate: the app requires each
+  line to be independently draggable.
+- **Overlap is allowed.** A line may now start before the previous one ends; the reply gives
+  `start` / `end` so you can see what you created. Do not "fix" overlap by nudging the other
+  lines unless the user asks.
+- Only the floor is enforced: shifting so far that a word would start before 0 is clamped, and
+  `appliedShift` differs from `requestedShift`.
+- Plain-text lyrics (`sourceFormat: plainText`) have no timestamps — the tool returns `E_MODE`.
+  Import timed lyrics first.
+- `line` is the array position, not a stable id. Re-read `lyrics_get` before a second edit.
 
 ## 7. Failure branches
 

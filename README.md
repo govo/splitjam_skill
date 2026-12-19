@@ -16,8 +16,14 @@ time the words → import → verify → offset sequence. The app has no ASR on 
 listens to `track_audio_slice` output and writes the lyrics back — and the output defaults to
 word-level.
 
+Scores have **two possible ears**: a stronger model the user already runs (GPT-6.3 and the
+like) can listen to the stem itself, or `scripts/score/` runs the sheet model locally. The skill
+asks which one once — at the first score job, and again after a skill version bump — records
+the answer in `~/.config/splitjam/score-model.json` through `scripts/score_pref.py`, and uses
+it by default from then on. A one-off override ("这次用本地的") needs no re-record.
+
 There is nothing else to install for the tool layer: the app hosts the server itself
-(`http://127.0.0.1:48321/mcp`, 62 tools on SplitJam 2.4.1, Streamable HTTP) and the skill talks to it through
+(`http://127.0.0.1:48321/mcp`, 81 tools on SplitJam 2.4.5, Streamable HTTP) and the skill talks to it through
 `scripts/mcp.py` — **no MCP client config to write, nothing to restart**. Registering the same
 URL in a client that speaks MCP natively still works, but it is optional.
 
@@ -113,7 +119,7 @@ machine, exit 1 when the app or the token is the problem.
 splitjam_skill/                 # the repo root is the skill
 ├── SKILL.md                    # the part read every session (hard rules, intents, reporting)
 ├── references/
-│   ├── tools.md                # all 62 tools with parameters — mirrors tools/list
+│   ├── tools.md                # all 81 tools with parameters — mirrors tools/list
 │   ├── versions.md             # which app version introduced which tool
 │   ├── contracts.md            # transport, auth, permission tiers, envelopes, error codes
 │   ├── tracks.md               # reference resolution, clamping, fold vs mute
@@ -124,9 +130,11 @@ splitjam_skill/                 # the repo root is the skill
 └── scripts/
     ├── mcp.py                  # handshake + tools/call; audio slices land in ~/.cache/splitjam/audio
     ├── preflight.py            # what works on this machine — stdlib only, downloads nothing
+    ├── score_pref.py           # which model transcribes a score: show / set / clear (stdlib only)
     ├── doctor.sh               # health check rendered as plain language
     ├── snapshot.sh             # JSON snapshot of a project before changing it
     ├── gen-tools.sh            # regenerate references/tools.md from a running app
+    ├── gen-tools-from-source.py # …or from the Swift catalog, when that app is an older build
     ├── gen-versions.py         # regenerate references/versions.md from the app repo's git history
     ├── lyrics/                 # service → local weights → download; ASR → enhanced LRC → import
     │   ├── lyrics_transcribe.py  # the chain: discover, slice, recognise, write, --apply
@@ -152,17 +160,22 @@ splitjam_skill/                 # the repo root is the skill
 same table is what `tools/list` returns:
 
 ```bash
-./scripts/gen-tools.sh   # token from ~/.config/splitjam/token
+./scripts/gen-tools.sh                  # token from ~/.config/splitjam/token
+./scripts/gen-tools-from-source.py      # when the app in the Dock is an older build
 ```
+
+`gen-tools.sh` compares its result against the source catalog and refuses to publish a
+shorter list — that is exactly how a tool that exists in code vanishes from the docs. When
+it refuses, either build the app or run the source generator; never edit the table by hand.
 
 When editing `SKILL.md`, keep two rules:
 
 1. Only what must be remembered goes in `SKILL.md`; details go to `references/`.
-2. Every tool named there must actually exist. The catalog now has `lyrics_search`,
-   `lyrics_import`, `lyrics_offset`, `score_list`, `score_get`, `score_set`, `score_merge`,
-   `chord_sheet_get` and `chord_sheet_patch`, but still no `beat_analyze` and no separation /
-   audio import — do not write "just call `beat_analyze`", because an agent will call it and
-   burn turns on `E_UNSUPPORTED`.
+2. Every tool named there must actually exist in the build the skill targets. Check with
+   `scripts/mcp.py tools | grep <name>` instead of memory. The catalog deliberately keeps
+   some ops as `implemented: false` (`beat.analyze`, `chord.recognize`, `export.stems`,
+   `project.delete`, …) — writing "just call `beat_analyze`" makes an agent burn turns on
+   `E_UNSUPPORTED`. The full list is at the end of `references/versions.md`.
 
 ## A release must be a working install
 
@@ -187,7 +200,7 @@ python3 -c "import re,pathlib; d=re.search(r'^description: (.*)$', pathlib.Path(
 ## Version
 
 `SKILL.md`'s `metadata.version` tracks the app's automation contract. Current: **SplitJam
-2.4.1 (BUILD 343)**, schema 3, MCP protocol 2025-06-18, 62 tools, permission tiers
+2.4.5 (BUILD 378)**, schema 3, MCP protocol 2025-06-18, 81 tools, permission tiers
 `read` / `edit` / `own`. Per-tool introduction versions, and which app versions shipped
 what, are in `references/versions.md`.
 

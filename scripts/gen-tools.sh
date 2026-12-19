@@ -6,17 +6,48 @@
 # map. Reading the same table back over MCP means the reference cannot describe a tool
 # that does not exist, or miss one that does.
 #
+# The one case this path gets wrong: the app in the Dock is older than the source tree.
+# Then `tools/list` answers yesterday's table, and regenerating would *drop* every op
+# written since the last build. So the counts are compared first and a stale build
+# refuses instead of overwriting a good file.
+#
 # Usage
 #   SPLITJAM_TOKEN=<token> ./scripts/gen-tools.sh
+#   SPLITJAM_REPO=~/path/to/demucs ./scripts/gen-tools.sh    # where the source tree is
+#
+# When the running app really is behind, regenerate from source instead:
+#   python3 ./scripts/gen-tools-from-source.py
 #
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HERE/../references/tools.md"
+REPO="${SPLITJAM_REPO:-$HOME/Documents/Work/cursor/demucs}"
 
 python3 "$HERE/mcp.py" tools --markdown > "$OUT.tmp"
+
+live_count="$(grep -c '^| `' "$OUT.tmp" || true)"
+source_count="$(SPLITJAM_REPO="$REPO" python3 "$HERE/gen-tools-from-source.py" --count 2>/dev/null || echo "")"
+
+if [ -n "$source_count" ] && [ -n "$live_count" ] && [ "$live_count" -lt "$source_count" ]; then
+  rm -f "$OUT.tmp"
+  cat >&2 <<EOF
+refusing to write $OUT
+
+  running app answers   $live_count tools
+  source catalog has    $source_count tools  ($REPO)
+
+The build in the Dock is older than the source tree, so tools/list would drop
+$((source_count - live_count)) tool(s) that exist in code. Build and relaunch the app,
+or regenerate from source:
+
+  python3 ./scripts/gen-tools-from-source.py
+EOF
+  exit 1
+fi
+
 mv "$OUT.tmp" "$OUT"
-echo "wrote $OUT"
+echo "wrote $OUT — $live_count tools"
 
 # The tool list answers "what exists"; it cannot answer "since when". That history lives
 # in versions.md, so point at it from here and keep the pointer across regenerations.

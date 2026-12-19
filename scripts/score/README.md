@@ -4,6 +4,12 @@ Seven scripts that turn one stem's WAV slices into a score the App can show, and
 Nothing here talks to SplitJam except the two places noted below (`track_audio_slice` for the
 input, `score_set` / `chord_get` for the round trip); everything else is local files.
 
+This is the **local** route. When the user has recorded a stronger model (GPT-6.3 and the
+like) as the one that should listen — `scripts/score_pref.py`, `SKILL.md` §4.2.1 — none of
+these scripts run: the model reads the same slices and the notes go back through
+`score_set --mode events --source ai` (`references/scores.md` §13). Nothing here downloads
+anything on that route either.
+
 ```text
 track_audio_slice ──► ss2_transcribe.py ──► .musicxml + .score.json
                                               │

@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -56,10 +57,82 @@ src = (REPO / CONTRACTS).read_text()
 ops = sorted(set(re.findall(r'op\("([a-zA-Z][a-zA-Z0-9._]+)"', src)))
 op_tool = {op: op.replace(".", "_") for op in ops}
 
-live = json.loads(subprocess.run(
-    ["python3", str(SKILL / "scripts/mcp.py"), "tools"],
-    cwd=str(SKILL), capture_output=True, text=True).stdout)
-live_names = {t["name"] for t in live}
+
+def implemented_from_source() -> set[str]:
+    """Ops the source says it implements — the fallback when no app is running.
+
+    `tools/list` is still the better source (it is the only thing that knows what *this build*
+    ships), but requiring a running app made the script unusable during ordinary doc work.
+    A source scan answers the same question one step earlier: `implemented: false` entries
+    are never projected into `tools/list`, so everything else is.
+    """
+    names = set()
+    for match in re.finditer(r"\bop\(", src):
+        if src[: match.start()].rstrip().endswith("func"):
+            continue
+        depth, i, in_str = 0, match.end() - 1, False
+        while i < len(src):
+            ch = src[i]
+            if in_str:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        call = src[match.end(): i]
+        head = re.match(r'\s*"([a-zA-Z][a-zA-Z0-9._]+)"', call)
+        if head and "implemented: false" not in call:
+            names.add(head.group(1).replace(".", "_"))
+    return names
+
+
+try:
+    live = json.loads(subprocess.run(
+        ["python3", str(SKILL / "scripts/mcp.py"), "tools"],
+        cwd=str(SKILL), capture_output=True, text=True, check=True).stdout)
+    live_names = {t["name"] for t in live}
+    tool_source = "running app"
+except Exception:
+    live_names = set()
+    tool_source = "source catalog — app not reachable"
+
+source_names = implemented_from_source()
+missing_from_running_app = source_names - live_names
+if live_names and source_names - live_names:
+    # 最常见的情况：正在开发，源码已经加了工具但还没构建。以源码为准，
+    # 否则刚写完的工具会在版本表里“不存在”，正是这次要修的问题。
+    tool_source = (
+        f"source catalog — when this file was generated the running app was an older build, "
+        f"missing {len(missing_from_running_app)} tool(s)"
+    )
+    live_names = source_names
+elif live_names - source_names:
+    # 运行中的 App 有源码里没有的工具：多半是另一个分支的构建，不能拿来当清单。
+    print(
+        f"warning: {len(live_names - source_names)} tool(s) only in the running app; using source",
+        file=sys.stderr,
+    )
+    live_names = source_names
+    tool_source = "source catalog"
+elif not live_names:
+    live_names = source_names
+    tool_source = "source catalog — app not reachable"
+
+pbx_now = (REPO / PBX).read_text()
+current_version = re.search(r"MARKETING_VERSION = ([0-9.]+)", pbx_now)
+current_build = re.search(r"CURRENT_PROJECT_VERSION = ([0-9]+)", pbx_now)
+target = f"**SplitJam {current_version.group(1) if current_version else '?'}**"
+if current_build:
+    target += f" (BUILD {current_build.group(1)})"
 
 rows = []
 for op in ops:
@@ -68,7 +141,8 @@ for op in ops:
         continue
     commits = git("log", "--format=%h", "--reverse", "-S", f'op("{op}"', "--", CONTRACTS).split()
     if not commits:
-        since = "?"
+        # 代码里刚写的工具，还没进任何提交：版本表只能如实说“未提交”。
+        since = "uncommitted"
     else:
         r = after(commits[0])
         since = None
@@ -76,7 +150,8 @@ for op in ops:
             if after(c) < r:
                 since = v
                 break
-        since = since or "2.4.1 (BUILD 343)"
+        # 没有“下一个版本”可指：工具已经进源码，但还没随任何 MARKETING_VERSION 发布。
+        since = since or f"{current_version.group(1) if current_version else '?'}+ unreleased"
     rows.append((op, tool, since))
 
 rows.sort(key=lambda x: (x[0],))
@@ -90,7 +165,8 @@ out.append("The authoritative question is always what the *running* app answers:
 out.append("`ping` / `doctor`, and `capabilities` for what is actually implemented. This file only")
 out.append("says **when** something appeared, so an agent can explain a missing tool instead of")
 out.append("guessing that it was removed.\n")
-out.append(f"Current target: **SplitJam 2.4.1** (BUILD 343), schema 3, **{len(live_names)} tools**.\n")
+out.append(f"Current target: {target}, schema 3, **{len(live_names)} tools**"
+           f" ({tool_source}).\n")
 out.append("## App versions\n")
 out.append("| Version | First build | Date | What it added to the MCP surface |")
 out.append("| --- | --- | --- | --- |")
@@ -110,7 +186,9 @@ for c, v, d in timeline:
     out.append(f"| {v} | `{c}` | {d} | {notes.get(v, '—')} |")
 out.append("")
 out.append("## Tools by area\n")
-out.append("`since` is the first app version whose release contained the tool.\n")
+out.append("`since` is the first app version whose release contained the tool. Two values are not")
+out.append("versions: `uncommitted` means the op is in the source but in no commit yet, and")
+out.append("`<version>+ unreleased` means it is committed but no shipped `MARKETING_VERSION` has it.\n")
 for cat in sorted(by_cat):
     out.append(f"### {cat}\n")
     out.append("| Tool | Op | Since |")

@@ -185,17 +185,32 @@ rewriting every line.
 ## H. "Put the lead guitar into a score" — one sentence, finished MusicXML
 
 Target: notes for that stem written into the App, chords taken from the App's own chart, and
-MusicXML only when the user asks for a file. Transcription runs on the user's machine under
-`scripts/score/`, so there is one long step in this chain — say that once at the start, not
-every minute, and never promise how long it will take.
+MusicXML only when the user asks for a file. **Step 0 decides who listens** — a stronger model
+the user already runs, or the local sheet model — and that choice is recorded, not re-asked.
 
-```
+```text
 ping
 project_list      {}                                   # project (omit when there is one)
 project_get       { project: "<id>" }                  # stem names, duration, existing grid
 score_list        { project: "<id>" }                  # already recognised? this becomes a replace
-beat_get          { project: "<id>" }                  # no grid? say so before starting
+beat_get          { project: "<id>" }                  # which grid will quantise the notes
 
+# 0. the one question, once per skill version
+python3 scripts/score_pref.py show
+# → "needsAsk": true   → ask: (a) do you run a stronger model such as GPT-6.3?
+#                              (b) if yes — should it listen to the stem instead of the local model?
+#                        then record it and continue:
+#                        score_pref.py set --strong-model "GPT-6.3" --prefer strong | local
+#                        score_pref.py set --no-strong-model
+# → "needsAsk": false  → use "route": "strong" | "local"; do not ask again
+```
+
+### H.1 Route `local` — the sheet model on this machine
+
+Transcription runs on the user's machine under `scripts/score/`, so there is one long step in
+this chain — say that once at the start, not every minute, and never promise how long it takes.
+
+```
 # before slicing: which recogniser would run on this machine? downloads nothing, decodes nothing
 python3 scripts/score/ss2_transcribe.py --discover
 # → "engine": "service"      a recogniser is already up; nothing to load
@@ -204,7 +219,7 @@ python3 scripts/score/ss2_transcribe.py --discover
 
 track_audio_file  { project: "<id>", track: "stem:leadGuitar" }
 track_audio_slice { project: "<id>", track: "stem:leadGuitar", range: "0-80", mono: true }
-track_audio_slice { project: "<id>", track: "stem:leadGuitar", range: "78-158", mono: true }
+track_audio_slice { project: "<id>", track: "stem:leadGuitar", range: "80-160", mono: true }
 # … one call per 80 s, contiguous ranges: 0-80, 80-160, … never overlapping, because the
 # slices are concatenated end to end and an overlap would shift every bar after it
 
@@ -221,27 +236,52 @@ score_set { project: "<id>", track: "stem:leadGuitar", mode: "document",
 # verify from the write's return value (noteCount, measures, warnings) — do not score_get again
 ```
 
+### H.2 Route `strong` — the model listens to the stem itself
+
+Same slices, no download, no batch job: the audio goes to the model, the notes come back as
+events. Details and limits: `references/scores.md` §13.
+
+```
+track_audio_file  { project: "<id>", track: "stem:leadGuitar" }
+track_audio_slice { project: "<id>", track: "stem:leadGuitar", range: "0-80", mono: true }
+# native MCP client → the `audio` content block is in context; CLI → mcp.py prints the WAV path
+# listen, then write notes in project seconds (slice start + local time), contiguous slices
+
+score_set { project: "<id>", track: "stem:leadGuitar", mode: "events", source: "ai",
+            events: [ { "start": 0.42, "end": 0.91, "midi": 64 }, … ], dryRun: true }
+score_set { … dryRun removed … }
+# verify from the write's return value (noteCount / barCount / revision) — no second read
+```
+
+If the audio cannot reach the model at all, say so and fall back to H.1. Never write notes
+nobody heard.
+
 Decision table — already answered, do not ask:
 
 | Fork | Take |
 | --- | --- |
+| `score_pref.py show` says `needsAsk: true` | ask the two questions once, record with `set`, then continue; do not ask anything else about the model |
+| `score_pref.py show` says `needsAsk: false` | use the recorded `route`; a per-run override ("这次用本地的") needs no `set` |
 | `--discover` says `service` | hand the slices to it; if the job dies mid-way, re-run with `--engine model` rather than retrying the same service |
 | `--discover` says `local-model` | reuse it where it lies and quote the path — a second download here is a fault, not a slow start |
 | `--discover` says `download` | mention the one-off ~1.4 GB **before** starting, then continue; do not ask permission for it |
 | the model lives outside the scanned roots | `--head-path` / `--backbone-path`, or `SPLITJAM_SS2_MODELS=<dir>`; `--discover` lists what it scanned |
 | `E_NOT_FOUND` from `track_audio_file` | the project was never separated; that happens in the app, no tool creates stems |
-| project has no beat grid | transcribe anyway: the document carries its own bars, and `mode: "document"` never re-quantises |
+| project has no beat grid | `mode: "document"` carries its own bars; `mode: "events"` still writes, on the app's defaults (120 BPM, 4/4, even bars) — say which grid was used |
 | stem is longer than 5 minutes | mention it once, then continue whole; narrowing the range is the user's call, not a default |
 | a score already exists for that stem | replacing is destructive — `dryRun` first, and say which version is being replaced |
-| a chord chart exists | merge first: `score_merge.py --harmony-from app`, then `chord_from_app.py`; the hybrid keeps the App's chart as truth |
-| vocals | `--track vocal`. A polyphonic mix gives noise, not a melody — say that rather than promising a tune |
+| a chord chart exists | local route: merge first (`score_merge.py --harmony-from app`, then `chord_from_app.py`); strong route: write events only — the app re-attaches the chart itself |
+| `events` write exceeds `max(120, rangeSeconds × 8)` notes | split the write by `range: "start-end"`; never thin the notes to fit |
+| vocals | local route: `--track vocal`. A polyphonic mix gives noise, not a melody — say that rather than promising a tune |
 | drums, percussion | not this chain: pitch notation has nothing to write for an unpitched stem |
 | the user asks for staff or tab | MusicXML is the output; the app renders it, this skill does not layout tab |
 | `E_PRO_PENDING` on a score read or export | `gate_wait { id }` (≤60 s per call), then: `purchased` → retry once, `denied` → stop, `expired` → report and stop |
 
-Report: bars, notes, key, where the notes came from (local transcription / App / merged), which
-engine ran (already-running service / reused local model / fresh download — no model name), the
-saved `.musicxml` and `.score.json` paths, and any writer diagnostics in plain words.
+Report: bars, notes, key, where the notes came from (local transcription / App / merged / the
+stronger model the user chose), which route ran, which engine ran on the local route
+(already-running service / reused local model / fresh download — no model name), the saved
+`.musicxml` and `.score.json` paths on the local route, and any writer diagnostics in plain
+words.
 
 ## I. Import or fix a chord chart
 

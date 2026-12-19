@@ -568,7 +568,7 @@ def coerce(value: str):
         return value
 
 
-def render_tools_markdown(tools: list[dict]) -> str:
+def render_tools_markdown(tools: list[dict], source: str = "`tools/list`") -> str:
     order = ["project", "track", "audio", "mixer", "beat", "metronome", "section",
              "chord", "chordsheet", "score", "lyrics", "gate",
              "entitlement", "diagnostic", "misc"]
@@ -594,8 +594,9 @@ def render_tools_markdown(tools: list[dict]) -> str:
     lines = [
         "# Tool reference",
         "",
-        f"Generated from `tools/list` ({len(tools)} tools, schema negotiated at handshake).",
-        "**Do not edit by hand** — run `scripts/gen-tools.sh` against a running app.",
+        f"Generated from {source} — {len(tools)} tools, schema negotiated at handshake.",
+        "**Do not edit by hand** — run `scripts/gen-tools.sh` against a running app, or",
+        "`scripts/gen-tools-from-source.py` when the app in the Dock is older than the tree.",
         "",
         "Tool names are the operation ids with `.` replaced by `_` (`track.audio.slice` →",
         "`track_audio_slice`). Some MCP clients prefix them with the server name, e.g.",
