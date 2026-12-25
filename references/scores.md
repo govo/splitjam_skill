@@ -19,17 +19,18 @@ that *you* run is different — it happens in a shell, on a file the app handed 
 
 ## 1. Tools
 
-Nine tools for scores and charts, plus two for gates (eleven in all — 57 → 68). Until
-`references/tools.md` is regenerated against a build that has them, treat this table as the
-reference.
+Eleven tools for scores and charts, plus two for gates. Until `references/tools.md` is
+regenerated against a build that has them, treat this table as the reference.
 
 | Tool | Kind | Tier | What it does |
 | --- | --- | --- | --- |
 | `score_list` | read | read | which stems have a score, its range, source, note count, algorithm version |
-| `score_get` | read | read | one score: `doc`, `events`, `provenance`, `policy` |
+| `score_get` | read | read | one score: `doc`, `events`, `provenance`, `offsets`, `policy`; `format` can return MusicXML or alphaTex text |
 | `score_set` | write | own | write notes or a whole document (including MusicXML); destructive |
-| `score_delete` | write | own | drop a stem's score (override included) back to "never recognised" |
-| `score_export` | write | edit | MusicXML / PDF / PNG, gated by `ScoreAccessStore` |
+| `score_import` | write | own | import a MusicXML / alphaTex / Guitar Pro file as that stem's score; destructive |
+| `score_offset` | write | edit | set the whole-score time offset (seconds) of one notation for one stem |
+| `score_delete` | write | own | drop a stem's score (override, imported file and cache) back to "never recognised" |
+| `score_export` | write | edit | MusicXML / PDF / PNG / alphaTex, gated by `ScoreAccessStore`; alphaTex comes back inline as `text` |
 | `chord_sheet_get` | read | read | whole chart: key, meter, segments, sections, bar notes, display |
 | `chord_sheet_set` | write | own | replace the whole chart (= the UI's "import chord data") |
 | `chord_sheet_patch` | write | edit | rename / move / delete / add one segment (= the UI's edit mode) |
@@ -43,14 +44,23 @@ reference.
 score_list    { project? }
 score_get     { project?, track, range?: "whole"|"abLoop"|"<start>-<end>",
                 detail?: "outline"|"measures"|"events"|"full" (default measures),
+                format?: "json"|"musicxml"|"alphatex" (default json),
                 fromBar?: int, toBar?: int, pageToken? }
 score_set     { project?, track, range?, mode: "events"|"document"|"musicxml",
                 events?: [ { start, end, midi, velocity? } ],
                 document?: { bpm, beatsPerBar, beatUnit, keyFifths, measures[], boundaries[] },
                 musicxml?: string,              // ≤ 2 MB
                 source?: "ai"|"external"|"manual"|"merged", replaceAll?, dryRun?, expectRevision? }
+score_import  { project?, track, range?, format: "musicxml"|"alphatex"|"guitarpro",
+                payload: string,                // text, or base64 for Guitar Pro; ≤ 8 MB
+                fileName?, source?: "ai"|"external"|"user" (default ai), model?,
+                dryRun?, expectRevision? }
+score_offset  { project?, track, notation: "staff"|"jianpu"|"tab",
+                offsetSeconds: number,          // -10...10, default 0
+                dryRun?, expectRevision? }
 score_delete  { project?, track, range?, confirm: true }
-score_export  { project?, track, range?, format: "musicxml"|"pdf"|"png" }
+score_export  { project?, track, range?, format: "musicxml"|"pdf"|"png"|"alphatex",
+                notation?: "staff"|"jianpu"|"tab" (default staff) }
 
 chord_sheet_get    { project?, includeSections? (true), includeBarNotes? (true), checkView? (true) }
 chord_sheet_set    { project?, segments: [ { start, end, label, degreeOverride? } ],
@@ -71,7 +81,30 @@ gate_cancel   { id }
 `score_set` has **no quota** and no `ProFeature`, on purpose: the in-app recogniser is free and
 unlimited, so a write from an agent must be too. Abuse is bounded by the `own` tier, `dryRun`,
 and hard validation — not by a counter the UI does not have. Do not invent
-`ai_score_write_daily_limit`.
+`ai_score_write_daily_limit`. `score_import` follows the same rule.
+
+### 1.1 Importing a score file (`score_import`)
+
+Use it when the user hands you a **file** (MusicXML, alphaTex, Guitar Pro) rather than notes.
+The file becomes that stem's score and stays until it is removed (`score_delete`, or the app's
+"Remove Imported Score") or the stem is recognised again.
+
+- The payload is the file itself: text for MusicXML / alphaTex, **base64** for Guitar Pro.
+- The imported score is **playable**: its bars are mapped onto the project's own bar lines, so
+  the cursor follows the app's beat grid. Fine alignment is not attempted — that is what
+  `score_offset` is for.
+- If the file carries string/fret data, the app keeps it as the authoritative fingering and
+  does not re-derive it; `score_import` reports `hasFingering`.
+- Chords and lyrics are **not** taken from the file: the app re-attaches the project's own
+  chord chart and lyrics, exactly as it does for a `score_set` document.
+- A multi-track Guitar Pro file imports its **first track only**.
+- `score_get` reports `provenance.imported` and the file name through `score_list`.
+
+### 1.2 Whole-score offset (`score_offset`)
+
+Each notation has its own offset, in seconds, default 0: positive = the score sits **later**
+than the audio. Read the current values from `score_get` (`offsets`) — do not guess them.
+The offset changes playback alignment only; exported files are unaffected.
 
 ## 2. `ScoreDocument` — the score's view model
 
